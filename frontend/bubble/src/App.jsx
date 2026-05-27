@@ -36,6 +36,26 @@ const ShieldIcon = () => (
   </svg>
 );
 
+const Typewriter = ({ text, speed = 25 }) => {
+  const [displayedText, setDisplayedText] = useState("");
+
+  useEffect(() => {
+    setDisplayedText("");
+    let i = 0;
+    const timer = setInterval(() => {
+      if (i < text.length) {
+        setDisplayedText(text.slice(0, i + 1));
+        i++;
+      } else {
+        clearInterval(timer);
+      }
+    }, speed);
+    return () => clearInterval(timer);
+  }, [text, speed]);
+
+  return <span>{displayedText}{displayedText.length < text.length ? '...' : ''}</span>;
+};
+
 function App() {
   const [transcript, setTranscript] = useState('');
   const [commandText, setCommandText] = useState('');
@@ -45,6 +65,7 @@ function App() {
   const [status, setStatus] = useState('idle'); // idle, listening, processing, success, error
   const [statusMessage, setStatusMessage] = useState('Friday is offline.');
   const [logs, setLogs] = useState([]);
+  const [aiReplyText, setAiReplyText] = useState('');
   
   // Settings/Permissions
   const [pageAccessEnabled, setPageAccessEnabled] = useState(true);
@@ -108,6 +129,26 @@ function App() {
       'bye', 'bye friday', 'goodbye', 'goodbye friday'
     ];
 
+    const wakeResponses = [
+      "Friday online. What can I do for you, Boss?",
+      "At your service Sir.",
+      "I'm listening, Sir.",
+      "Yes, Sir?",
+      "Friday activated. How can I help you Sir?",
+      "Online and ready Sir.",
+      "I am here Sir."
+    ];
+
+    const sleepResponses = [
+      "Going standby, Boss. Just call if you need me.",
+      "Powering down to standby.",
+      "I'll be here when you need me.",
+      "Standing by.",
+      "Going quiet."
+    ];
+
+    const getRandomResponse = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
     // 1. If awake, check for sleep/shutdown commands
     if (isFridayAwakeRef.current) {
       const matchedSleep = sleepWords.some(word => phrase === word || phrase.endsWith(' ' + word) || phrase.startsWith(word + ' '));
@@ -117,7 +158,7 @@ function App() {
         setStatus('idle');
         setStatusMessage('Friday is standby. Say "Wake up Friday".');
         addLog("Friday entered standby mode.", true, true);
-        speakFeedback("Going standby, Boss. Just call if you need me.");
+        speakFeedback(getRandomResponse(sleepResponses));
         setTranscript('');
         return;
       }
@@ -141,7 +182,7 @@ function App() {
         setStatus('success');
         setStatusMessage('Friday is active and listening!');
         addLog("Friday activated via wake word.", true, true);
-        speakFeedback("Friday online. What can I do for you, Boss?");
+        speakFeedback(getRandomResponse(wakeResponses));
         setTranscript('');
       }
       return;
@@ -167,6 +208,12 @@ function App() {
       };
 
       rec.onresult = (event) => {
+        // Ignore microphone input if Friday is currently speaking
+        // This prevents infinite loops where she hears her own voice!
+        if (window.speechSynthesis && window.speechSynthesis.speaking) {
+          return;
+        }
+
         let interimTranscript = '';
         let finalTranscript = '';
 
@@ -198,7 +245,16 @@ function App() {
               setStatus('success');
               setStatusMessage('Friday is active and listening!');
               addLog("Friday activated via wake word.", true, true);
-              speakFeedback("Friday online. What can I do for you, Boss?");
+              const wakeResponses = [
+                "Friday online. What can I do for you, Sir?", 
+                "At your service Sir.", 
+                "I'm listening, Sir.", 
+                "Yes, Sir?",
+                "Friday activated. How can I help you Sir?",
+                "Online and ready Sir.",
+                "I am here Sir."
+              ];
+              speakFeedback(wakeResponses[Math.floor(Math.random() * wakeResponses.length)]);
               setTranscript('');
             }
           }
@@ -206,6 +262,7 @@ function App() {
 
         if (finalTranscript) {
           setTranscript(finalTranscript);
+          setAiReplyText('');
           processFridaySpeech(finalTranscript);
         }
       };
@@ -505,7 +562,7 @@ function App() {
       const closeTabMatch = commandStr.match(/^close\s*(.*)$/i);
       if (closeTabMatch) {
         let target = closeTabMatch[1].trim();
-        target = target.replace(/\s+(tab|page|website)$/i, '').trim();
+        target = target.replace(/\s+(tabs|tab|pages|page|websites|website)$/i, '').trim();
 
         // Check if user is asking to close a modal or dialog
         if (target === 'modal' || target === 'this modal' || target === 'dialog' || target === 'popup' || target === 'the modal') {
@@ -528,9 +585,27 @@ function App() {
 
         // "close this" or "close current" or just "close" closes the active tab
         const closeCurrent = target === 'this' || target === 'current' || target === '' || target === 'the';
+        const closeAll = target === 'all' || target === 'all the' || target === 'other' || target === 'all other';
 
         if (isExtensionEnv) {
-          if (closeCurrent) {
+          if (closeAll) {
+            chrome.tabs.query({ currentWindow: true }, (tabs) => {
+              const activeTabId = tabs.find(t => t.active)?.id;
+              const tabIdsToRemove = tabs.filter(t => t.id !== activeTabId).map(t => t.id);
+              if (tabIdsToRemove.length > 0) {
+                chrome.tabs.remove(tabIdsToRemove, () => {
+                  setStatus('success');
+                  setStatusMessage(`Closed ${tabIdsToRemove.length} other tabs`);
+                  addLog(`Closed ${tabIdsToRemove.length} other tabs`, true);
+                  speakFeedback('All other tabs closed');
+                });
+              } else {
+                setStatus('success');
+                setStatusMessage('No other tabs to close');
+                speakFeedback('There are no other tabs to close');
+              }
+            });
+          } else if (closeCurrent) {
             chrome.tabs.query({ active: true, currentWindow: true }, ([activeTab]) => {
               if (activeTab) {
                 chrome.tabs.remove(activeTab.id, () => {
@@ -744,61 +819,93 @@ function App() {
         return;
       }
 
-      // 7. CONTEXT-AWARE SEARCH (Defaults to active tab's platform, else Google)
+      // 7. CONTEXT-AWARE SEARCH (Detects active tab context first)
       const searchMatch = commandStr.match(/^(?:search for|search)\s+(.+)/i);
       if (searchMatch) {
         const query = searchMatch[1].trim();
         speakFeedback(`Searching for ${query}`);
 
         if (isExtensionEnv) {
-          // First, try to physically search on the current page!
-          const domResponse = await sendTabMessage({ action: "DOM_SEARCH", query: query }).catch(() => null);
-          if (domResponse && domResponse.found) {
-            setStatus('success');
-            setStatusMessage(`Searched on page for "${query}"`);
-            addLog(`Searched on page for "${query}"`, true);
-            return;
-          }
-
-          // Fallback to URL-based search
-          chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
             const activeUrl = tabs[0]?.url || "";
             const isNewTab = activeUrl.startsWith("chrome://newtab") || activeUrl.startsWith("edge://newtab") || activeUrl.includes("chrome-extension://");
-            
+
+            // 1. YouTube context — search YouTube directly
             if (activeUrl.includes("youtube.com")) {
               addLog(`Searching YouTube: "${query}"`, true);
+              const domResponse = await sendTabMessage({ action: "DOM_SEARCH", query: query }).catch(() => null);
+              if (domResponse && domResponse.found) {
+                setStatus('success');
+                setStatusMessage(`Searched YouTube for "${query}"`);
+                addLog(`Searched YouTube for "${query}"`, true);
+                return;
+              }
+              // Fallback: update the YouTube tab URL
               const ytSearch = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
               chrome.tabs.update(tabs[0].id, { url: ytSearch }, () => {
                 setStatus('success');
                 setStatusMessage(`Searched YouTube for "${query}"`);
               });
+
+            // 2. Amazon context — search Amazon directly
             } else if (activeUrl.includes("amazon.com") || activeUrl.includes("amazon.in")) {
               addLog(`Searching Amazon: "${query}"`, true);
+              const domResponse = await sendTabMessage({ action: "DOM_SEARCH", query: query }).catch(() => null);
+              if (domResponse && domResponse.found) {
+                setStatus('success');
+                setStatusMessage(`Searched Amazon for "${query}"`);
+                addLog(`Searched Amazon for "${query}"`, true);
+                return;
+              }
               const amzSearch = `https://www.amazon.in/s?k=${encodeURIComponent(query)}`;
               chrome.tabs.update(tabs[0].id, { url: amzSearch }, () => {
                 setStatus('success');
                 setStatusMessage(`Searched Amazon for "${query}"`);
               });
-            } else {
+
+            // 3. New tab — search Google in the current tab
+            } else if (isNewTab) {
               addLog(`Searching Google: "${query}"`, true);
               const googleSearchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-              
-              if (isNewTab) {
-                chrome.tabs.update(tabs[0].id, { url: googleSearchUrl }, () => {
-                  setStatus('success');
-                  setStatusMessage(`Searched for "${query}"`);
-                });
-              } else {
-                chrome.runtime.sendMessage({ action: "OPEN_TAB", url: googleSearchUrl }, (res) => {
-                  if (res && res.status === "success") {
-                    setStatus('success');
-                    setStatusMessage(`Searched for "${query}"`);
-                  } else {
-                    setStatus('error');
-                    setStatusMessage('Failed to search');
-                  }
-                });
+              chrome.tabs.update(tabs[0].id, { url: googleSearchUrl }, () => {
+                setStatus('success');
+                setStatusMessage(`Searched for "${query}"`);
+              });
+
+            // 4. Other page — try DOM_SEARCH first, then open Google in new tab
+            } else {
+              addLog(`Searching for: "${query}"`, true);
+              const domResponse = await sendTabMessage({ action: "DOM_SEARCH", query: query }).catch(() => null);
+              if (domResponse && domResponse.found) {
+                setStatus('success');
+                setStatusMessage(`Searched on page for "${query}"`);
+                addLog(`Searched on page for "${query}"`, true);
+                return;
               }
+              // No search bar found — check for existing Google tab or open a new one
+              const googleSearchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+              chrome.tabs.query({}, (allTabs) => {
+                const googleTab = allTabs.find(t => t.url && t.url.includes("google.com/search"));
+                
+                if (googleTab) {
+                  // Reuse existing Google search tab
+                  chrome.tabs.update(googleTab.id, { url: googleSearchUrl, active: true });
+                  chrome.windows.update(googleTab.windowId, { focused: true });
+                  setStatus('success');
+                  setStatusMessage(`Searched Google for "${query}"`);
+                } else {
+                  // Open in new tab since no Google tab exists
+                  chrome.runtime.sendMessage({ action: "OPEN_TAB", url: googleSearchUrl }, (res) => {
+                    if (res && res.status === "success") {
+                      setStatus('success');
+                      setStatusMessage(`Searched Google for "${query}"`);
+                    } else {
+                      setStatus('error');
+                      setStatusMessage('Failed to search');
+                    }
+                  });
+                }
+              });
             }
           });
         } else {
@@ -809,9 +916,39 @@ function App() {
         return;
       }
 
+
       // --- ALL REMAINING COMMANDS REQUIRE DOM ACCESS ---
       if (!pageAccessEnabled) {
         throw new Error("Page control permission is disabled in settings.");
+      }
+
+      // 6b. MEDIA CONTROLS
+      const mediaMatch = commandStr.match(/^(?:play|pause|stop|mute|unmute|volume\s+up|volume\s+down|increase\s+volume|decrease\s+volume|full\s+screen|fullscreen|exit\s+full\s+screen|exit\s+fullscreen)(?:\s+(?:the\s+|a\s+|this\s+|that\s+)?(?:video|music|audio|media|it|song))?$/i);
+      if (mediaMatch) {
+        let cmd = "";
+        const lowerStr = commandStr.toLowerCase();
+        if (lowerStr.includes("play")) cmd = "play";
+        else if (lowerStr.includes("pause") || lowerStr.includes("stop")) cmd = "pause";
+        else if (lowerStr.includes("unmute")) cmd = "unmute";
+        else if (lowerStr.includes("mute")) cmd = "mute";
+        else if (lowerStr.includes("volume up") || lowerStr.includes("increase volume")) cmd = "volume_up";
+        else if (lowerStr.includes("volume down") || lowerStr.includes("decrease volume")) cmd = "volume_down";
+        else if (lowerStr.includes("exit")) cmd = "exit_fullscreen";
+        else if (lowerStr.includes("full screen") || lowerStr.includes("fullscreen")) cmd = "fullscreen";
+
+        if (cmd) {
+          const response = await sendTabMessage({ action: "MEDIA_CONTROL", command: cmd });
+          if (response && response.status === "success") {
+            setStatus('success');
+            setStatusMessage(`Media: ${cmd}`);
+            addLog(`Executed media command: ${cmd}`, true);
+            // Optional: don't speak for media controls so it doesn't interrupt the video
+            if (cmd === "pause" || cmd === "mute") speakFeedback(`Done`);
+          } else {
+            throw new Error(response ? response.message : "Could not control media");
+          }
+          return;
+        }
       }
 
       // 7. SCROLL UP / DOWN
@@ -835,6 +972,73 @@ function App() {
           speakFeedback(response.content);
         } else {
           throw new Error("Could not extract page text.");
+        }
+        return;
+      }
+
+      // 8b. READ SELECTED TEXT — "read this", "read that", "read selected", "read selection"
+      const readSelectionMatch = commandStr.match(/^(?:read\s+(?:this|that|it|selection|selected|selected\s+text|highlighted|highlighted\s+text|out|aloud)|what\s+does\s+(?:this|it)\s+say|read\s+me\s+this)$/i);
+      if (readSelectionMatch) {
+        const response = await sendTabMessage({ action: "READ_SELECTION" });
+        if (response && response.text) {
+          setStatus('success');
+          const preview = response.text.length > 60 ? response.text.substring(0, 60) + '...' : response.text;
+          setStatusMessage(`Reading: "${preview}"`);
+          addLog(`Reading selected text`, true);
+          speakFeedback(response.text);
+        } else {
+          setStatus('error');
+          setStatusMessage('No text selected. Please highlight some text on the page first.');
+          addLog('No text selected on page', false);
+          speakFeedback('Please select some text on the page first, then say read this.');
+        }
+        return;
+      }
+
+      // 8c. EXPLAIN / SUMMARIZE SELECTED TEXT — uses local Ollama phi3 backend
+      const explainMatch = commandStr.match(/^(?:explain\s+(?:this|that|it|selected|selection)|what\s+(?:is|does)\s+(?:this|it)\s+(?:mean|say)|tell\s+me\s+about\s+this)$/i);
+      const summarizeMatch = commandStr.match(/^(?:summarize\s+(?:this|that|it|selected|selection)|give\s+me\s+a\s+summary\s+of\s+this|tldr\s+this)$/i);
+
+      if (explainMatch || summarizeMatch) {
+        const response = await sendTabMessage({ action: "READ_SELECTION" });
+        if (response && response.text) {
+          const selectedText = response.text;
+          const prompt = explainMatch
+            ? `Explain this in simple terms in 2-3 sentences: "${selectedText}"`
+            : `Summarize this in 1-2 sentences: "${selectedText}"`;
+
+          setStatus('processing');
+          setStatusMessage(explainMatch ? 'Asking Friday AI to explain...' : 'Asking Friday AI to summarize...');
+          addLog(explainMatch ? 'Explaining selected text via AI...' : 'Summarizing selected text via AI...', true);
+          speakFeedback(explainMatch ? 'Let me explain that for you.' : 'Here is a quick summary.');
+
+          try {
+            const aiRes = await fetch('http://127.0.0.1:8000/ask-ollama', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ question: prompt })
+            });
+            const aiData = await aiRes.json();
+            if (aiData.response) {
+              setStatus('success');
+              setStatusMessage(`AI: ${aiData.response.substring(0, 80)}...`);
+              addLog('Friday AI responded successfully', true);
+              speakFeedback(aiData.response);
+            } else {
+              throw new Error(aiData.error || 'No response from AI');
+            }
+          } catch (fetchErr) {
+            setStatus('error');
+            setStatusMessage(`AI backend error: ${fetchErr.message}. Is the Django server running?`);
+            addLog(`AI error: ${fetchErr.message}`, false);
+            // Fallback: just read the text
+            speakFeedback(selectedText);
+          }
+        } else {
+          setStatus('error');
+          setStatusMessage('No text selected. Please highlight some text on the page first.');
+          addLog('No text selected on page', false);
+          speakFeedback('Please select some text on the page first, then say explain this.');
         }
         return;
       }
@@ -909,26 +1113,66 @@ function App() {
         return;
       }
 
-      // FALLBACK: If nothing matches, execute a Google search
-      addLog(`Command not matched: "${rawCommandStr}". Searching Google...`, true, true);
-      speakFeedback(`Searching Google for ${rawCommandStr}`);
-      
-      const fallbackUrl = `https://www.google.com/search?q=${encodeURIComponent(rawCommandStr)}`;
-      if (isExtensionEnv) {
-        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-          const activeUrl = tabs[0]?.url || "";
-          const isNewTab = activeUrl.startsWith("chrome://newtab") || activeUrl.startsWith("edge://newtab");
-          if (isNewTab) {
-            chrome.tabs.update(tabs[0].id, { url: fallbackUrl });
-          } else {
-            chrome.runtime.sendMessage({ action: "OPEN_TAB", url: fallbackUrl });
-          }
-        });
-      } else {
-        window.open(fallbackUrl, '_blank');
+      // 12. CONVERSATIONAL / CHAT FALLBACKS
+      const lowerCmd = commandStr.toLowerCase();
+      if (lowerCmd.match(/^(?:how are you|how are you doing|how is it going)/)) {
+        const replies = ["I'm functioning perfectly, thank you.", "I'm doing well, Boss. How can I assist you?", "All systems are green."];
+        const reply = replies[Math.floor(Math.random() * replies.length)];
+        setStatus('success');
+        setStatusMessage(`Chat: ${reply}`);
+        speakFeedback(reply);
+        return;
       }
-      setStatus('success');
-      setStatusMessage(`Searching Google for "${rawCommandStr}"`);
+      
+      if (lowerCmd.match(/^(?:who are you|what is your name)/)) {
+        const reply = "I am Friday, your personal AI web assistant.";
+        setStatus('success');
+        setStatusMessage(`Chat: ${reply}`);
+        speakFeedback(reply);
+        return;
+      }
+      
+      if (lowerCmd.match(/^(?:thank you|thanks|thanks friday|thank you friday)/)) {
+        const replies = ["You're welcome, Sir.", "Anytime Sir.", "Glad I could help Sir.", "My pleasure Sir."];
+        const reply = replies[Math.floor(Math.random() * replies.length)];
+        setStatus('success');
+        setStatusMessage(`Chat: ${reply}`);
+        speakFeedback(reply);
+        return;
+      }
+
+      // FALLBACK: If nothing matches, ask the F.R.I.D.A.Y AI backend
+      addLog(`Command not matched: "${rawCommandStr}". Asking F.R.I.D.A.Y AI...`, true, true);
+      setStatusMessage('Asking F.R.I.D.A.Y AI...');
+      
+      try {
+        const response = await fetch("http://127.0.0.1:8000/ask-ollama", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ question: rawCommandStr })
+        });
+        
+        const data = await response.json();
+        
+        if (response.ok && data.status === "success" && data.response) {
+          const aiResponse = data.response;
+          setAiReplyText(aiResponse);
+          setStatus('success');
+          setStatusMessage('AI Replied');
+          addLog(` ${aiResponse}`, false);
+          speakFeedback(aiResponse);
+        } else {
+          throw new Error(data.error || "Failed to get AI response");
+        }
+      } catch (err) {
+        console.error("AI API Error:", err);
+        addLog(`AI Error: ${err.message}`, false);
+        speakFeedback("I'm sorry, I couldn't reach my brain right now.");
+        setStatus('error');
+        setStatusMessage('AI API Error');
+      }
 
     } catch (error) {
       console.error(error);
@@ -967,7 +1211,12 @@ function App() {
       setStatus('idle');
       setStatusMessage('Friday is standby. Say "Wake up Friday".');
       addLog("Friday system powered ON (standby mode).", true, true);
-      speakFeedback("Friday system online. I'm standby.");
+      const currentHour = new Date().getHours();
+      let greeting = "Good evening Sir.";
+      if (currentHour < 12) greeting = "Good morning Sir.";
+      else if (currentHour < 18) greeting = "Good afternoon Sir.";
+      
+      speakFeedback(`${greeting} Friday system online and in standby.`);
       
       try {
         recognitionRef.current.start();
@@ -986,6 +1235,7 @@ function App() {
     const text = commandText;
     setCommandText('');
     setTranscript(text);
+    setAiReplyText('');
     
     // Automatically wake up Friday if they manually type a command
     if (!isFridayAwakeRef.current) {
@@ -1023,8 +1273,8 @@ function App() {
           <div className="logo-bubble"></div>
         </div>
         <div>
-          <h1>Friday AI</h1>
-          <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Voice Web Agent</span>
+          <h1>F.R.I.D.A.Y AI</h1>
+          <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Voice Assistant</span>
         </div>
         <div className={`status-badge ${status}`}>
           <span className="log-status-dot info" style={{
@@ -1073,6 +1323,11 @@ function App() {
                   : 'Standby... Say "Wake up Friday" to activate.'
             }
           </p>
+          {aiReplyText && (
+            <div style={{ marginTop: '12px', padding: '10px', background: 'rgba(99, 102, 241, 0.1)', borderRadius: '8px', borderLeft: '3px solid #6366f1', fontStyle: 'italic', fontSize: '13px', color: '#e0e7ff', lineHeight: '1.5' }}>
+              <strong> </strong>"<Typewriter text={aiReplyText} speed={30} />"
+            </div>
+          )}
         </div>
       </section>
 

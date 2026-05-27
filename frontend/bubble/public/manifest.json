@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Bubble AI Voice Assistant",
+  "name": "F.R.I.D.A.Y AI Voice Assistant",
   "version": "1.0.0",
   "description": "Voice and text-controlled agent that interacts with web pages and navigates the browser.",
   "permissions": [
@@ -29,6 +29,6 @@
     "default_path": "index.html"
   },
   "action": {
-    "default_title": "Open Bubble Voice Assistant"
+    "default_title": "Open F.R.I.D.A.Y"
   }
 }

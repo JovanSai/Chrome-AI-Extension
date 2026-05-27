@@ -93,52 +93,82 @@ function getInteractiveElements() {
 }
 
 // Match element based on text query (fuzzy match)
-function findBestElementMatch(query) {
+// For CLICK: excludeInputs=true skips inputs/textareas so we only click links/buttons
+function findBestElementMatch(query, excludeInputs = false) {
   if (!query) return null;
   const lowercaseQuery = query.toLowerCase().trim();
+  const queryNoSpaces = lowercaseQuery.replace(/\s+/g, ""); // "mr beast" → "mrbeast"
+  const queryWords = lowercaseQuery.split(/\s+/);           // ["mr", "beast"]
   const elements = getInteractiveElements();
   
   let bestMatch = null;
   let highestScore = -1;
 
   elements.forEach(el => {
+    // Skip inputs/textareas when clicking
+    if (excludeInputs && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")) {
+      return;
+    }
+
     let score = 0;
     
     // Grab text representations
     const text = (el.innerText || el.textContent || "").toLowerCase().trim();
+    const textNoSpaces = text.replace(/\s+/g, "");
     const placeholder = (el.getAttribute("placeholder") || "").toLowerCase().trim();
     const ariaLabel = (el.getAttribute("aria-label") || "").toLowerCase().trim();
+    const ariaLabelNoSpaces = ariaLabel.replace(/\s+/g, "");
     const id = (el.id || "").toLowerCase().trim();
     const name = (el.getAttribute("name") || "").toLowerCase().trim();
-    const value = (el.value && typeof el.value === "string" ? el.value : "").toLowerCase().trim();
-    const type = (el.getAttribute("type") || "").toLowerCase().trim();
+    const href = (el.getAttribute("href") || "").toLowerCase().trim();
 
-    // Exact Match Scoring
+    // --- Exact Match ---
     if (text === lowercaseQuery) score += 100;
-    else if (placeholder === lowercaseQuery) score += 95;
     else if (ariaLabel === lowercaseQuery) score += 90;
-    
-    // Substring Match Scoring
+    else if (placeholder === lowercaseQuery) score += 85;
+
+    // --- Collapsed-space Match (handles "mr beast" vs "mrbeast") ---
+    else if (textNoSpaces === queryNoSpaces) score += 95;
+    else if (ariaLabelNoSpaces === queryNoSpaces) score += 88;
+
+    // --- Substring Match ---
     else if (text.includes(lowercaseQuery)) {
-      // Shorter text means better match for the query
       score += 80 - Math.min(30, text.length - lowercaseQuery.length);
-    }
-    else if (placeholder.includes(lowercaseQuery)) {
-      score += 75 - Math.min(25, placeholder.length - lowercaseQuery.length);
-    }
-    else if (ariaLabel.includes(lowercaseQuery)) {
+    } else if (textNoSpaces.includes(queryNoSpaces)) {
+      score += 75;
+    } else if (ariaLabel.includes(lowercaseQuery)) {
       score += 70 - Math.min(20, ariaLabel.length - lowercaseQuery.length);
-    }
-    else if (name.includes(lowercaseQuery)) score += 50;
-    else if (id.includes(lowercaseQuery)) score += 40;
-    else if (value.includes(lowercaseQuery)) score += 30;
-
-    // Boost score if element type matches query context
-    if (lowercaseQuery.includes("search") && (type === "search" || type === "text" || id.includes("search"))) {
-      score += 20;
+    } else if (ariaLabelNoSpaces.includes(queryNoSpaces)) {
+      score += 65;
+    } else if (placeholder.includes(lowercaseQuery)) {
+      score += 60;
     }
 
-    if (score > highestScore && score > 10) {
+    // --- All query words present in text (handles multi-word partial matches) ---
+    if (score === 0 && queryWords.length > 1) {
+      const allWordsInText = queryWords.every(w => text.includes(w));
+      const allWordsInAriaLabel = queryWords.every(w => ariaLabel.includes(w));
+      if (allWordsInText) score += 55;
+      else if (allWordsInAriaLabel) score += 50;
+    }
+
+    // --- Partial word match (at least half the query words appear) ---
+    if (score === 0 && queryWords.length > 1) {
+      const matchCount = queryWords.filter(w => text.includes(w) || ariaLabel.includes(w)).length;
+      if (matchCount >= Math.ceil(queryWords.length / 2)) {
+        score += 30 + (matchCount * 5);
+      }
+    }
+
+    // --- Single word partial ---
+    if (score === 0) {
+      if (text.includes(lowercaseQuery.split(" ")[0])) score += 20;
+      else if (ariaLabel.includes(lowercaseQuery.split(" ")[0])) score += 15;
+      else if (href.includes(queryNoSpaces)) score += 10;
+      else if (name.includes(lowercaseQuery) || id.includes(lowercaseQuery)) score += 8;
+    }
+
+    if (score > highestScore && score > 5) {
       highestScore = score;
       bestMatch = el;
     }
@@ -227,6 +257,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.action === "SCROLL") {
+    const scrollAmount = window.innerHeight * 0.8;
+    const dirMultiplier = message.direction === "up" ? -1 : 1;
+    const scrollOpts = { top: scrollAmount * dirMultiplier, left: 0, behavior: "smooth" };
+    
+    // 1. Try scrolling the main window/document
+    window.scrollBy(scrollOpts);
+    
+    // 2. Complex sites (like Google News) use nested scrollable divs instead of the window.
+    // Try to find the scrollable container under the center of the screen and scroll it too.
+    try {
+      const centerX = window.innerWidth / 2;
+      const centerY = window.innerHeight / 2;
+      let el = document.elementFromPoint(centerX, centerY);
+      
+      while (el && el !== document.body && el !== document.documentElement) {
+        const style = window.getComputedStyle(el);
+        const isScrollable = (style.overflowY === 'auto' || style.overflowY === 'scroll') && (el.scrollHeight > el.clientHeight);
+        if (isScrollable) {
+          el.scrollBy(scrollOpts);
+          break; // Stop at the first scrollable container we find
+        }
+        el = el.parentElement;
+      }
+    } catch (e) {
+      console.warn("Could not find internal scrollable element", e);
+    }
+    
+    sendResponse({ status: "success" });
+    return false;
+  }
+
   if (message.action === "REFRESH") {
     window.location.reload();
     sendResponse({ status: "success" });
@@ -249,7 +311,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "CLICK") {
     let el = null;
     if (message.query) {
-      el = findBestElementMatch(message.query);
+      // excludeInputs=true: clicking should target links/buttons, NOT search bars/text inputs
+      el = findBestElementMatch(message.query, true);
     } else if (activeHighlights.length > 0) {
       el = activeHighlights[0].element;
     }
@@ -314,6 +377,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const amount = direction === "down" ? window.innerHeight * 0.6 : -window.innerHeight * 0.6;
     window.scrollBy({ top: amount, behavior: "smooth" });
     sendResponse({ status: "success", scrolled: true });
+    return false;
+  }
+
+  if (message.action === "READ_SELECTION") {
+    const selectedText = window.getSelection().toString().trim();
+    if (selectedText) {
+      sendResponse({ status: "success", text: selectedText });
+    } else {
+      sendResponse({ status: "success", text: null });
+    }
     return false;
   }
 
@@ -392,6 +465,51 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ status: "success", found: true });
     } else {
       sendResponse({ status: "success", found: false });
+    }
+    return false;
+  }
+  if (message.action === "MEDIA_CONTROL") {
+    const mediaElements = Array.from(document.querySelectorAll("video, audio"));
+    const player = mediaElements[0] || document.querySelector(".html5-video-player"); // fallback for some players
+
+    if (!player) {
+      sendResponse({ status: "error", message: "No media found on this page." });
+      return false;
+    }
+
+    try {
+      switch (message.command) {
+        case "play":
+          player.play();
+          break;
+        case "pause":
+          player.pause();
+          break;
+        case "mute":
+          player.muted = true;
+          break;
+        case "unmute":
+          player.muted = false;
+          break;
+        case "volume_up":
+          player.volume = Math.min(1, player.volume + 0.2);
+          player.muted = false;
+          break;
+        case "volume_down":
+          player.volume = Math.max(0, player.volume - 0.2);
+          break;
+        case "fullscreen":
+          if (player.requestFullscreen) player.requestFullscreen();
+          else if (player.webkitRequestFullscreen) player.webkitRequestFullscreen();
+          break;
+        case "exit_fullscreen":
+          if (document.exitFullscreen) document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+          break;
+      }
+      sendResponse({ status: "success", command: message.command });
+    } catch (e) {
+      sendResponse({ status: "error", message: e.message });
     }
     return false;
   }
