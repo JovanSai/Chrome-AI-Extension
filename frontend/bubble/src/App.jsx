@@ -59,7 +59,7 @@ function App() {
 
   const isExtensionEnv = typeof chrome !== 'undefined' && chrome.tabs;
 
-  // Handle Chrome Extension Mic Permission workaround
+  // Handle Chrome Extension Mic Permission workaround (auto-requests on this special page)
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('request_mic') === 'true') {
@@ -83,7 +83,7 @@ function App() {
   // Clean speech transcripts by removing punctuation
   const cleanSpeechString = (str) => {
     return str
-      .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?]/g, "") // Remove punctuation
+      .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?]/g, " ") // Replace punctuation with space
       .replace(/\s{2,}/g, " ") // Collapse spaces
       .trim()
       .toLowerCase();
@@ -134,7 +134,7 @@ function App() {
 
     // 2. If sleeping/standby, check for wake words
     if (!isFridayAwakeRef.current) {
-      const matchedWake = awakeWords.some(word => phrase === word || phrase.includes(word));
+      const matchedWake = awakeWords.some(word => phrase === word || new RegExp('\\b' + word + '\\b', 'i').test(phrase));
       if (matchedWake) {
         isFridayAwakeRef.current = true;
         setIsFridayAwake(true);
@@ -151,12 +151,12 @@ function App() {
     handleCommandSubmit(phrase);
   };
 
-  // Initialize Web Speech API for voice recognition
+  // Initialize Web Speech API for voice recognition directly in the side panel
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRecognition) {
       const rec = new SpeechRecognition();
-      rec.continuous = true; // Continuous listening so Friday stays online
+      rec.continuous = true;
       rec.interimResults = true;
       rec.lang = 'en-US';
 
@@ -178,14 +178,12 @@ function App() {
           }
         }
 
-        // Always log so we can confirm speech is being captured
         console.log("[Friday] interim:", interimTranscript, "| final:", finalTranscript);
 
         if (interimTranscript) {
           setTranscript(interimTranscript);
 
           // Check wake words on INTERIM results too — don't wait for final.
-          // This makes activation instant and much more reliable.
           if (!isFridayAwakeRef.current) {
             const cleaned = cleanSpeechString(interimTranscript);
             const awakeWords = [
@@ -214,7 +212,7 @@ function App() {
 
       rec.onerror = (event) => {
         console.error('Speech recognition error:', event.error);
-        if (event.error === 'aborted') return; // Ignore manual stops
+        if (event.error === 'aborted') return;
 
         setStatus('error');
         
@@ -229,7 +227,6 @@ function App() {
             navigator.mediaDevices.getUserMedia({ audio: true })
               .catch(err => console.error("Mic request failed:", err));
           }
-          // Turn off mic system
           setMicSystemOn(false);
           micSystemOnRef.current = false;
         } else {
@@ -239,7 +236,6 @@ function App() {
       };
 
       rec.onend = () => {
-        // If Friday should remain active, auto-restart the speech API with a short safety delay.
         if (micSystemOnRef.current) {
           setTimeout(() => {
             if (micSystemOnRef.current) {
@@ -354,6 +350,62 @@ function App() {
         return;
       }
 
+      // 2b. NUMBERED TAB NAVIGATION (must be before generic SWITCH TAB)
+      // "first tab", "second tab", "third tab", "tab one", "tab 1", "tab 2", etc.
+      const numMap = {
+        'first': 1, 'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5, 
+        'sixth': 6, 'seventh': 7, 'eighth': 8, 'ninth': 9, 'tenth': 10,
+        'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+        'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10
+      };
+      
+      const tabNumMatch = commandStr.match(/^(?:go\s+to\s+|switch\s+to\s+|navigate\s+to\s+|open\s+)?(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last)\s+tab$/i) ||
+                          commandStr.match(/^(?:go\s+to\s+|switch\s+to\s+|navigate\s+to\s+|open\s+)?tab\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)$/i) ||
+                          commandStr.match(/^(?:go\s+to\s+|switch\s+to\s+|navigate\s+to\s+|open\s+)?(?:the\s+)?(\d+)(?:st|nd|rd|th)?\s+tab$/i);
+                          
+      if (tabNumMatch && !commandStr.includes('previous') && !commandStr.includes('next')) {
+         let targetStr = tabNumMatch[1].toLowerCase();
+         let targetIndex = -1;
+         
+         if (targetStr === 'last') {
+           targetIndex = -2; // special flag for last
+         } else if (numMap[targetStr]) {
+           targetIndex = numMap[targetStr] - 1; // 0-indexed
+         } else {
+           targetIndex = parseInt(targetStr) - 1;
+         }
+
+         if (targetIndex !== -1 && !isNaN(targetIndex)) {
+           addLog(`Switching to numbered tab`, true);
+           speakFeedback(`Switching to tab`);
+           if (isExtensionEnv) {
+             chrome.tabs.query({ currentWindow: true }, (tabs) => {
+               let tabToSwitch = null;
+               if (targetIndex === -2) {
+                 tabToSwitch = tabs[tabs.length - 1];
+               } else if (targetIndex >= 0 && targetIndex < tabs.length) {
+                 tabToSwitch = tabs[targetIndex];
+               }
+
+               if (tabToSwitch) {
+                 chrome.tabs.update(tabToSwitch.id, { active: true }, () => {
+                   setStatus('success');
+                   setStatusMessage(`Switched to tab ${targetIndex === -2 ? 'last' : targetIndex + 1}`);
+                 });
+               } else {
+                 setStatus('error');
+                 setStatusMessage(`Tab number ${targetIndex + 1} does not exist`);
+                 speakFeedback(`I couldn't find that tab`);
+               }
+             });
+           } else {
+             setStatus('success');
+             setStatusMessage(`Mock switched to numbered tab`);
+           }
+           return;
+         }
+      }
+
       // 3. SWITCH TAB — also handles "go back to X", "go to X", "go back X"
       const switchTabMatch = commandStr.match(/^(?:switch\s+to|go\s+to\s+tab|switch\s+tab\s+to|go\s+back\s+to|go\s+to|go\s+back)\s+(.+)$/i);
       if (switchTabMatch) {
@@ -408,8 +460,11 @@ function App() {
       }
 
       // 4. NEXT/PREVIOUS TAB
-      if (commandStr === 'next tab' || commandStr === 'previous tab') {
-        const isNext = commandStr === 'next tab';
+      const prevTabMatch = commandStr.match(/^(?:go\s+to\s+|navigate\s+to\s+|switch\s+to\s+|open\s+)?(?:previous|last)\s+tab$/i) || commandStr === 'go back a tab';
+      const nextTabMatch = commandStr.match(/^(?:go\s+to\s+|navigate\s+to\s+|switch\s+to\s+|open\s+)?next\s+tab$/i) || commandStr === 'go forward a tab';
+      
+      if (prevTabMatch || nextTabMatch || commandStr === 'next tab' || commandStr === 'previous tab') {
+        const isNext = !!nextTabMatch || commandStr === 'next tab';
         addLog(`Switching to ${isNext ? 'next' : 'previous'} tab`, true);
         speakFeedback(`Switching tab`);
 
@@ -446,14 +501,33 @@ function App() {
         return;
       }
 
-      // 4b. CLOSE TAB — "close gmail", "close youtube", "close this tab", "close current tab"
-      const closeTabMatch = commandStr.match(/^close\s+(.+)$/i);
+      // 4b. CLOSE TAB OR MODAL — "close", "close modal", "close gmail", "close this tab"
+      const closeTabMatch = commandStr.match(/^close\s*(.*)$/i);
       if (closeTabMatch) {
         let target = closeTabMatch[1].trim();
         target = target.replace(/\s+(tab|page|website)$/i, '').trim();
 
-        // "close this" or "close current" closes the active tab
-        const closeCurrent = target === 'this' || target === 'current' || target === 'this tab' || target === 'current tab';
+        // Check if user is asking to close a modal or dialog
+        if (target === 'modal' || target === 'this modal' || target === 'dialog' || target === 'popup' || target === 'the modal') {
+          if (isExtensionEnv) {
+            const response = await sendTabMessage({ action: "CLICK", query: "close" });
+            if (response && response.clicked) {
+              setStatus('success');
+              setStatusMessage('Closed modal');
+              addLog('Clicked close button on modal', true);
+              speakFeedback('Closing modal');
+            } else {
+              throw new Error("Could not find a close button on the screen.");
+            }
+          } else {
+            setStatus('success');
+            setStatusMessage('Mock closed modal');
+          }
+          return;
+        }
+
+        // "close this" or "close current" or just "close" closes the active tab
+        const closeCurrent = target === 'this' || target === 'current' || target === '' || target === 'the';
 
         if (isExtensionEnv) {
           if (closeCurrent) {
@@ -498,6 +572,39 @@ function App() {
         } else {
           setStatus('success');
           setStatusMessage(`Mock closed tab: "${target}"`);
+        }
+        return;
+      }
+
+      // 4c. COMPOUND COMMAND: OPEN AND SEARCH
+      const compoundOpenSearch = commandStr.match(/^open\s+(.+?)\s+and\s+(?:search|search\s+for)\s+(.+)$/i);
+      if (compoundOpenSearch) {
+        let site = compoundOpenSearch[1].replace(/\s+/g, '').toLowerCase();
+        let query = compoundOpenSearch[2].trim();
+        let searchUrl = '';
+
+        if (site === 'youtube') searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+        else if (site === 'amazon') searchUrl = `https://www.amazon.in/s?k=${encodeURIComponent(query)}`;
+        else if (site === 'google') searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+        else searchUrl = `https://www.google.com/search?q=${encodeURIComponent(site + ' ' + query)}`;
+
+        speakFeedback(`Opening ${compoundOpenSearch[1]} and searching for ${query}`);
+        addLog(`Opening ${site} to search for: "${query}"`, true);
+
+        if (isExtensionEnv) {
+          chrome.runtime.sendMessage({ action: "OPEN_TAB", url: searchUrl }, (res) => {
+            if (res && res.status === "success") {
+              setStatus('success');
+              setStatusMessage(`Opened ${site} and searched`);
+            } else {
+              setStatus('error');
+              setStatusMessage('Failed to open tab');
+            }
+          });
+        } else {
+          window.open(searchUrl, '_blank');
+          setStatus('success');
+          setStatusMessage(`Mock compound search on ${site}`);
         }
         return;
       }
@@ -566,27 +673,138 @@ function App() {
         return;
       }
 
-      // 6. SEARCH GOOGLE
-      const searchMatch = commandStr.match(/^(?:search|search for|google)\s+(.+)$/i);
+      // 6. EXPLICIT SEARCH (Overrides context)
+      let explicitSite = null;
+      let explicitQuery = null;
+      
+      const ex1 = commandStr.match(/^(?:search for|search)\s+(.+?)\s+(?:on|in|at)\s+(google|youtube|amazon)/i);
+      const ex2 = commandStr.match(/^(?:search for|search)\s+(?:on|in|at)\s+(google|youtube|amazon)\s+(?:for\s+)?(.+)/i);
+      const ex3 = commandStr.match(/^(?:search for|search)\s+(google|youtube|amazon)\s+(?:for\s+)?(.+)/i);
+      const ex4 = commandStr.match(/^(google|youtube|amazon)\s+(.+)/i);
+
+      if (ex1) { explicitQuery = ex1[1]; explicitSite = ex1[2].toLowerCase(); }
+      else if (ex2) { explicitSite = ex2[1].toLowerCase(); explicitQuery = ex2[2]; }
+      else if (ex3) { explicitSite = ex3[1].toLowerCase(); explicitQuery = ex3[2]; }
+      else if (ex4) { explicitSite = ex4[1].toLowerCase(); explicitQuery = ex4[2]; }
+      
+      if (explicitSite && explicitQuery) {
+        const query = explicitQuery.trim();
+        speakFeedback(`Searching ${explicitSite} for ${query}`);
+        addLog(`Searching ${explicitSite} for: "${query}"`, true);
+        
+        let searchUrl = '';
+        if (explicitSite === 'youtube') searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+        else if (explicitSite === 'amazon') searchUrl = `https://www.amazon.in/s?k=${encodeURIComponent(query)}`;
+        else searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+        
+        if (isExtensionEnv) {
+          // If the current tab is already the target site, just update it. Otherwise open new tab.
+          chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
+            const activeUrl = tabs[0]?.url || "";
+            const isNewTab = activeUrl.startsWith("chrome://newtab") || activeUrl.startsWith("edge://newtab") || activeUrl.includes("chrome-extension://");
+            const isOnTargetSite = activeUrl.includes(explicitSite + ".com") || activeUrl.includes(explicitSite + ".in");
+            
+            if (isOnTargetSite) {
+              // Try physical DOM search first if we are already on the target site!
+              const domResponse = await sendTabMessage({ action: "DOM_SEARCH", query: query }).catch(() => null);
+              if (domResponse && domResponse.found) {
+                setStatus('success');
+                setStatusMessage(`Searched on page for "${query}"`);
+                addLog(`Searched on page for "${query}"`, true);
+                return;
+              }
+              
+              // Fallback to URL update if DOM search fails
+              chrome.tabs.update(tabs[0].id, { url: searchUrl }, () => {
+                setStatus('success');
+                setStatusMessage(`Searched ${explicitSite} for "${query}"`);
+              });
+            } else if (isNewTab) {
+              chrome.tabs.update(tabs[0].id, { url: searchUrl }, () => {
+                setStatus('success');
+                setStatusMessage(`Searched ${explicitSite} for "${query}"`);
+              });
+            } else {
+              chrome.runtime.sendMessage({ action: "OPEN_TAB", url: searchUrl }, (res) => {
+                if (res && res.status === "success") {
+                  setStatus('success');
+                  setStatusMessage(`Opened ${explicitSite} and searched for "${query}"`);
+                } else {
+                  setStatus('error');
+                  setStatusMessage('Failed to search');
+                }
+              });
+            }
+          });
+        } else {
+          window.open(searchUrl, '_blank');
+          setStatus('success');
+          setStatusMessage(`Mock explicit searched for: "${query}"`);
+        }
+        return;
+      }
+
+      // 7. CONTEXT-AWARE SEARCH (Defaults to active tab's platform, else Google)
+      const searchMatch = commandStr.match(/^(?:search for|search)\s+(.+)/i);
       if (searchMatch) {
         const query = searchMatch[1].trim();
-        addLog(`Searching Google: "${query}"`, true);
         speakFeedback(`Searching for ${query}`);
 
         if (isExtensionEnv) {
-          chrome.runtime.sendMessage({ action: "SEARCH", query: query }, (res) => {
-            if (res && res.status === "success") {
-              setStatus('success');
-              setStatusMessage(`Searched for "${query}"`);
+          // First, try to physically search on the current page!
+          const domResponse = await sendTabMessage({ action: "DOM_SEARCH", query: query }).catch(() => null);
+          if (domResponse && domResponse.found) {
+            setStatus('success');
+            setStatusMessage(`Searched on page for "${query}"`);
+            addLog(`Searched on page for "${query}"`, true);
+            return;
+          }
+
+          // Fallback to URL-based search
+          chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            const activeUrl = tabs[0]?.url || "";
+            const isNewTab = activeUrl.startsWith("chrome://newtab") || activeUrl.startsWith("edge://newtab") || activeUrl.includes("chrome-extension://");
+            
+            if (activeUrl.includes("youtube.com")) {
+              addLog(`Searching YouTube: "${query}"`, true);
+              const ytSearch = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+              chrome.tabs.update(tabs[0].id, { url: ytSearch }, () => {
+                setStatus('success');
+                setStatusMessage(`Searched YouTube for "${query}"`);
+              });
+            } else if (activeUrl.includes("amazon.com") || activeUrl.includes("amazon.in")) {
+              addLog(`Searching Amazon: "${query}"`, true);
+              const amzSearch = `https://www.amazon.in/s?k=${encodeURIComponent(query)}`;
+              chrome.tabs.update(tabs[0].id, { url: amzSearch }, () => {
+                setStatus('success');
+                setStatusMessage(`Searched Amazon for "${query}"`);
+              });
             } else {
-              setStatus('error');
-              setStatusMessage('Failed to search');
+              addLog(`Searching Google: "${query}"`, true);
+              const googleSearchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+              
+              if (isNewTab) {
+                chrome.tabs.update(tabs[0].id, { url: googleSearchUrl }, () => {
+                  setStatus('success');
+                  setStatusMessage(`Searched for "${query}"`);
+                });
+              } else {
+                chrome.runtime.sendMessage({ action: "OPEN_TAB", url: googleSearchUrl }, (res) => {
+                  if (res && res.status === "success") {
+                    setStatus('success');
+                    setStatusMessage(`Searched for "${query}"`);
+                  } else {
+                    setStatus('error');
+                    setStatusMessage('Failed to search');
+                  }
+                });
+              }
             }
           });
         } else {
           window.open(`https://www.google.com/search?q=${encodeURIComponent(query)}`, '_blank');
           setStatus('success');
-          setStatusMessage(`Mock searched for "${query}"`);
+          setStatusMessage(`Mock searched for: "${query}"`);
         }
         return;
       }
@@ -697,7 +915,15 @@ function App() {
       
       const fallbackUrl = `https://www.google.com/search?q=${encodeURIComponent(rawCommandStr)}`;
       if (isExtensionEnv) {
-        chrome.runtime.sendMessage({ action: "OPEN_TAB", url: fallbackUrl });
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const activeUrl = tabs[0]?.url || "";
+          const isNewTab = activeUrl.startsWith("chrome://newtab") || activeUrl.startsWith("edge://newtab");
+          if (isNewTab) {
+            chrome.tabs.update(tabs[0].id, { url: fallbackUrl });
+          } else {
+            chrome.runtime.sendMessage({ action: "OPEN_TAB", url: fallbackUrl });
+          }
+        });
       } else {
         window.open(fallbackUrl, '_blank');
       }
@@ -750,6 +976,7 @@ function App() {
       }
     }
   };
+
 
   // Send manually typed text command
   const handleTextSubmit = (e) => {

@@ -8,7 +8,9 @@
     "activeTab",
     "scripting",
     "tabs",
-    "storage"
+    "storage",
+    "audioCapture",
+    "offscreen"
   ],
   "host_permissions": [
     "<all_urls>"

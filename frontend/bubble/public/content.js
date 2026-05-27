@@ -323,6 +323,79 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.action === "DOM_SEARCH") {
+    const inputs = Array.from(document.querySelectorAll("input, textarea"));
+    
+    let bestSearchInput = null;
+    let highestScore = -1;
+    
+    inputs.forEach(el => {
+      let score = 0;
+      const id = (el.id || "").toLowerCase();
+      const name = (el.getAttribute("name") || "").toLowerCase();
+      const placeholder = (el.getAttribute("placeholder") || "").toLowerCase();
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      
+      if (type === "search") score += 100;
+      if (id.includes("search")) score += 50;
+      if (name.includes("search") || name === "q" || name === "search_query") score += 50;
+      if (placeholder.includes("search")) score += 40;
+      
+      // Specifically for YouTube and Google:
+      if (name === "search_query" && id === "search") score += 200;
+      if (name === "q") score += 100;
+      
+      // Must be visible
+      const style = window.getComputedStyle(el);
+      if (style.display !== "none" && style.visibility !== "hidden" && el.offsetWidth > 0) {
+        if (score > highestScore && score > 0) {
+          highestScore = score;
+          bestSearchInput = el;
+        }
+      }
+    });
+    
+    if (bestSearchInput) {
+      highlightElement(bestSearchInput, `Searching: "${message.query}"`);
+      
+      setTimeout(() => {
+        bestSearchInput.focus();
+        bestSearchInput.value = message.query;
+        bestSearchInput.dispatchEvent(new Event('input', { bubbles: true }));
+        bestSearchInput.dispatchEvent(new Event('change', { bubbles: true }));
+        
+        // try to submit the form
+        const form = bestSearchInput.closest("form");
+        if (form) {
+          setTimeout(() => {
+            const submitBtn = form.querySelector("button[type='submit'], input[type='submit'], [id*='search-icon-legacy']");
+            if (submitBtn) {
+              submitBtn.click();
+            } else {
+              // Dispatch enter key robustly for React/Angular SPAs
+              const enterEvent = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, keyCode: 13, key: "Enter", code: "Enter" });
+              bestSearchInput.dispatchEvent(enterEvent);
+              const keyupEvent = new KeyboardEvent("keyup", { bubbles: true, cancelable: true, keyCode: 13, key: "Enter", code: "Enter" });
+              bestSearchInput.dispatchEvent(keyupEvent);
+            }
+          }, 400);
+        } else {
+          // Dispatch Enter key
+          setTimeout(() => {
+            const enterEvent = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, keyCode: 13, key: "Enter" });
+            bestSearchInput.dispatchEvent(enterEvent);
+          }, 400);
+        }
+        setTimeout(clearAllHighlights, 800);
+      }, 500);
+      
+      sendResponse({ status: "success", found: true });
+    } else {
+      sendResponse({ status: "success", found: false });
+    }
+    return false;
+  }
+
   if (message.action === "CLEAR") {
     clearAllHighlights();
     sendResponse({ status: "success" });

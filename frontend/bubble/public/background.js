@@ -47,6 +47,32 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  // Setup offscreen document for Speech Recognition
+  if (request.action === "SETUP_OFFSCREEN") {
+    setupOffscreenDocument().then(() => {
+      sendResponse({ status: "success" });
+    }).catch((err) => {
+      console.error("Failed to setup offscreen document:", err);
+      sendResponse({ status: "error", message: err.message });
+    });
+    return true;
+  }
+
+  // Force restart the offscreen document to refresh its permission state
+  if (request.action === "RESTART_OFFSCREEN") {
+    chrome.offscreen.closeDocument()
+      .catch(() => {}) // Ignore errors if it doesn't exist
+      .then(() => {
+        // Wait 500ms to ensure the document is fully destroyed before recreating
+        setTimeout(() => {
+          setupOffscreenDocument()
+            .then(() => sendResponse({ status: "success" }))
+            .catch((err) => sendResponse({ status: "error", message: err.message }));
+        }, 500);
+      });
+    return true;
+  }
+
   // Inject content script on demand into a specific tab and retry the action
   if (request.action === "INJECT_AND_RETRY") {
     const { tabId, originalMessage } = request;
@@ -68,3 +94,23 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   return false;
 });
+
+// Helper function to manage offscreen document lifecycle
+let creatingOffscreen; // A global promise to avoid race conditions
+async function setupOffscreenDocument() {
+  if (await chrome.offscreen.hasDocument()) {
+    return;
+  }
+  
+  if (creatingOffscreen) {
+    await creatingOffscreen;
+  } else {
+    creatingOffscreen = chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['USER_MEDIA'],
+      justification: 'Accessing microphone for Speech Recognition API'
+    });
+    await creatingOffscreen;
+    creatingOffscreen = null;
+  }
+}
