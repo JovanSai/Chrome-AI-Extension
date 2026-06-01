@@ -20,7 +20,9 @@ from .selenium_engine import (
     open_in_new_tab,
     play_first_youtube_video,
     click_element_by_text,
-    scroll_page
+    scroll_page,
+    youtube_next_video,
+    youtube_previous_video
 
 )
 
@@ -329,6 +331,16 @@ def execute_command(action):
         previous_track()
 
         return "Playing Previous Track"
+
+
+    elif action == "youtube_next":
+        
+        return youtube_next_video()
+        
+        
+    elif action == "youtube_previous":
+    
+        return youtube_previous_video()
 
 
     # ==========================================

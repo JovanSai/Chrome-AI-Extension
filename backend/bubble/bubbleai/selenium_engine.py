@@ -29,13 +29,21 @@ _driver = None
 def get_driver():
     global _driver
     if _driver is None:
-        _driver = webdriver.Chrome(options=chrome_options)
+        try:
+            # Attempt to attach to user's active Chrome window
+            debug_options = Options()
+            debug_options.add_experimental_option("debuggerAddress", "127.0.0.1:9222")
+            _driver = webdriver.Chrome(options=debug_options)
+        except Exception:
+            # Fallback to standalone blank browser if Chrome isn't open in debug mode
+            _driver = webdriver.Chrome(options=chrome_options)
     else:
         try:
             # Check if the browser was closed manually by the user
             _ = _driver.window_handles
         except Exception:
-            _driver = webdriver.Chrome(options=chrome_options)
+            _driver = None
+            return get_driver()
     return _driver
 
 
@@ -272,6 +280,33 @@ def play_first_youtube_video():
         return "Playing the first video"
     except Exception as e:
         return f"Could not find a video to play: {str(e)}"
+
+
+# ==========================================
+# YOUTUBE MEDIA CONTROLS
+# ==========================================
+
+def youtube_next_video():
+    try:
+        driver = get_driver()
+        # Bulletproof way: Find the physical 'Next' button in the YouTube player and click it via JS
+        next_btn = driver.find_element(By.CSS_SELECTOR, '.ytp-next-button')
+        driver.execute_script("arguments[0].click();", next_btn)
+        return "Playing Next YouTube Video"
+    except Exception as e:
+        return f"Error playing next video: {str(e)}"
+
+def youtube_previous_video():
+    try:
+        driver = get_driver()
+        # Click the physical 'Previous' button
+        prev_btn = driver.find_element(By.CSS_SELECTOR, '.ytp-prev-button')
+        driver.execute_script("arguments[0].click();", prev_btn)
+        return "Playing Previous YouTube Video"
+    except Exception:
+        # If there is no previous button in the player, just go back in browser history
+        driver.back()
+        return "Went back to previous page"
 
 
 # ==========================================

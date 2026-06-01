@@ -6,3 +6,7 @@ selenium
 python-decouple
 edge-tts
 pygame
+pywhatkit
+SpeechRecognition
+PyAudio
+speechrecognition

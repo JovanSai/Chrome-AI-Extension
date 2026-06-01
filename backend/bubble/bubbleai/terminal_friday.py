@@ -9,6 +9,7 @@ import tempfile
 import asyncio
 import edge_tts
 import pygame
+import speech_recognition as sr
 from openai import OpenAI
 from decouple import config
 
@@ -60,6 +61,8 @@ play_first_youtube_video
 play_pause
 next_track
 previous_track
+youtube_next
+youtube_previous
 
 # Volume Controls
 volume_up
@@ -97,6 +100,12 @@ Return: youtube_search:<query>
 If user asks to play or click the first video (e.g., "play the first one", "click first"):
 Return: play_first_youtube_video
 
+# YouTube Next / Previous Video
+If user specifically asks to play the next or previous video on YouTube:
+Return: youtube_next
+OR
+Return: youtube_previous
+
 # Click Element by Text (Generic DOM Access)
 If user asks to click on something specific on the screen (e.g., "click on login", "click on night changes"):
 Return: click_element:<text>
@@ -116,12 +125,22 @@ If the user asks you to perform a system-level operation (like creating a file, 
 Return: terminal:<powershell_command>
 
 ==========================================
+3. MEMORY
+==========================================
+If the user tells you any important fact, preference, or detail (about themselves, their friends, or anything else), you must save it.
+Add a line 'remember:<fact>' BEFORE your 'chat:' or automation action.
+
+Example:
+remember:User's name is Jovan
+chat:Hello Jovan, I will remember that.
+
+==========================================
 RULES
 ==========================================
 - Output ONLY valid actions or chat responses.
 - talk like real person when answering(ex:- yes sir we can do it, ok sir lets look into like that)
-- Never explain your reasoning.
 - Never respond conversationally without the 'chat:' prefix.
+- dont mention anything that saved in your memory
 - Treat the user as sir.
 """
 
@@ -130,16 +149,17 @@ pygame.mixer.init()
 tts_queue = queue.Queue()
 
 def async_tts_generate(text, output_file):
-    # Using AriaNeural which is a very natural female voice
-    communicate = edge_tts.Communicate(text, "en-US-AriaNeural")
+    # Using AndrewNeural which is a warm, confident male voice
+    communicate = edge_tts.Communicate(text, "en-AU-WilliamMultilingualNeural")
     asyncio.run(communicate.save(output_file))
 
 def tts_worker():
     while True:
-        text = tts_queue.get()
-        if text is None:
+        item = tts_queue.get()
+        if item is None:
             break
             
+        text, event = item
         try:
             # Create a temporary mp3 file
             temp_file = tempfile.NamedTemporaryFile(delete=False, suffix='.mp3')
@@ -151,6 +171,9 @@ def tts_worker():
             # Play the voice using pygame
             pygame.mixer.music.load(temp_file.name)
             pygame.mixer.music.play()
+            
+            # Notify the main thread that audio has started playing
+            event.set()
             
             # Wait for the audio to finish playing
             while pygame.mixer.music.get_busy():
@@ -165,6 +188,7 @@ def tts_worker():
                 pass
                 
         except Exception as e:
+            event.set() # Unblock main thread if TTS fails
             pass # Fails silently if TTS has an issue
             
         tts_queue.task_done()
@@ -173,8 +197,15 @@ def tts_worker():
 threading.Thread(target=tts_worker, daemon=True).start()
 
 def type_text(text, delay=0.03):
-    tts_queue.put(text)
+    event = threading.Event()
+    tts_queue.put((text, event))
+    
     sys.stdout.write("F.R.I.D.A.Y: ")
+    sys.stdout.flush()
+    
+    # Wait for the voice generation to finish and start playing
+    event.wait()
+    
     for char in text:
         sys.stdout.write(char)
         sys.stdout.flush()
@@ -200,6 +231,61 @@ def get_location():
         pass
     return "Unknown Location"
 
+MEMORY_FILE = os.path.join(os.path.dirname(__file__), 'memory.json')
+
+def load_memory():
+    if os.path.exists(MEMORY_FILE):
+        try:
+            with open(MEMORY_FILE, 'r') as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return []
+
+def save_memory(memory_list):
+    try:
+        with open(MEMORY_FILE, 'w') as f:
+            json.dump(memory_list, f, indent=4)
+    except Exception:
+        pass
+
+def listen_and_transcribe():
+    recognizer = sr.Recognizer()
+    with sr.Microphone() as source:
+        print("\n[Listening... Speak now]")
+        recognizer.adjust_for_ambient_noise(source, duration=0.5)
+        try:
+            audio = recognizer.listen(source, timeout=5, phrase_time_limit=15)
+            print("[Processing audio...]")
+            
+            # Save audio to a temporary file
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_audio:
+                tmp_audio.write(audio.get_wav_data())
+                tmp_audio_path = tmp_audio.name
+                
+            # Send to Groq Whisper
+            with open(tmp_audio_path, "rb") as audio_file:
+                transcription = client.audio.transcriptions.create(
+                    model="whisper-large-v3",
+                    file=audio_file,
+                    response_format="text"
+                )
+                
+            # Clean up
+            try:
+                os.remove(tmp_audio_path)
+            except Exception:
+                pass
+                
+            return transcription.strip()
+            
+        except sr.WaitTimeoutError:
+            print("[No speech detected]")
+            return ""
+        except Exception as e:
+            print(f"[Voice Error]: {e}")
+            return ""
+
 def main():
     print("========================================")
     print(" F.R.I.D.A.Y Terminal Interface Online")
@@ -211,10 +297,20 @@ def main():
     print("========================================")
 
     chat_history = []
+    user_memory = load_memory()
+    
+    # AI greets first
+    type_text("Hello sir, I am online and ready. How may I assist you today?")
 
     while True:
         try:
-            user_input = input("\nYou: ")
+            user_input = input("\nYou (type 'v' to speak): ")
+            
+            if user_input.strip().lower() == 'v':
+                user_input = listen_and_transcribe()
+                if not user_input:
+                    continue
+                print(f"You (Voice): {user_input}")
             
             if user_input.lower() in ['exit', 'quit']:
                 print("F.R.I.D.A.Y: Shutting down, sir.")
@@ -226,7 +322,9 @@ def main():
             # Build messages
             from datetime import datetime
             current_time = datetime.now().strftime("%Y-%m-%d %I:%M %p")
-            dynamic_prompt = UNIFIED_PROMPT + f"\n\n[SYSTEM CONTEXT]\nThe current date and time is: {current_time}\nThe user's current location is: {user_location}"
+            
+            memory_context = "\n".join([f"- {m}" for m in user_memory]) if user_memory else "No facts known yet."
+            dynamic_prompt = UNIFIED_PROMPT + f"\n\n[SYSTEM CONTEXT]\nThe current date and time is: {current_time}\nThe user's current location is: {user_location}\n\n[USER FACTS]\n{memory_context}"
             
             messages = [{"role": "system", "content": dynamic_prompt}]
             messages.extend(chat_history)
@@ -248,6 +346,29 @@ def main():
 
             # Keep only last 10 messages
             chat_history = chat_history[-10:]
+
+            # Process memory actions first
+            response_lines = ai_response.split('\n')
+            action_lines = []
+            
+            for line in response_lines:
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("remember:"):
+                    fact = line.replace("remember:", "").strip()
+                    if fact not in user_memory:
+                        user_memory.append(fact)
+                        save_memory(user_memory)
+                        print(f"[*] Memory updated: {fact}")
+                else:
+                    action_lines.append(line)
+            
+            # Re-join remaining lines for standard processing
+            ai_response = "\n".join(action_lines).strip()
+            
+            if not ai_response:
+                continue
 
             if ai_response.startswith("chat:"):
                 # Conversational response

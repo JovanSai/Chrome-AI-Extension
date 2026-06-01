@@ -3,6 +3,7 @@ from decouple import config
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from .automation import execute_command
+import os
 
 client = OpenAI(
     api_key=config("api_key"),
