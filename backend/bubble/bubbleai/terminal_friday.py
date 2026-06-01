@@ -1,5 +1,14 @@
 import os
 import sys
+import time
+import json
+import urllib.request
+import threading
+import queue
+import tempfile
+import asyncio
+import edge_tts
+import pygame
 from openai import OpenAI
 from decouple import config
 
@@ -102,18 +111,102 @@ Return: google_search:<query>
 # Dynamic Tab Switching
 Return: switch_tab:<tab_name>
 
+# System Terminal (Independent Agent)
+If the user asks you to perform a system-level operation (like creating a file, checking files, checking system info, creating folders, or managing directories) run a background terminal command.
+Return: terminal:<powershell_command>
+
 ==========================================
 RULES
 ==========================================
 - Output ONLY valid actions or chat responses.
+- talk like real person when answering(ex:- yes sir we can do it, ok sir lets look into like that)
 - Never explain your reasoning.
 - Never respond conversationally without the 'chat:' prefix.
 - Treat the user as sir.
 """
 
+# Initialize Pygame mixer for TTS playback
+pygame.mixer.init()
+tts_queue = queue.Queue()
+
+def async_tts_generate(text, output_file):
+    # Using AriaNeural which is a very natural female voice
+    communicate = edge_tts.Communicate(text, "en-US-AriaNeural")
+    asyncio.run(communicate.save(output_file))
+
+def tts_worker():
+    while True:
+        text = tts_queue.get()
+        if text is None:
+            break
+            
+        try:
+            # Create a temporary mp3 file
+            temp_file = tempfile.NamedTemporaryFile(delete=False, suffix='.mp3')
+            temp_file.close()
+            
+            # Generate the voice file using edge-tts
+            async_tts_generate(text, temp_file.name)
+            
+            # Play the voice using pygame
+            pygame.mixer.music.load(temp_file.name)
+            pygame.mixer.music.play()
+            
+            # Wait for the audio to finish playing
+            while pygame.mixer.music.get_busy():
+                pygame.time.Clock().tick(10)
+                
+            # Unload the file so Windows lets us delete it
+            pygame.mixer.music.unload()
+            
+            try:
+                os.remove(temp_file.name)
+            except Exception:
+                pass
+                
+        except Exception as e:
+            pass # Fails silently if TTS has an issue
+            
+        tts_queue.task_done()
+
+# Start the TTS worker thread
+threading.Thread(target=tts_worker, daemon=True).start()
+
+def type_text(text, delay=0.03):
+    tts_queue.put(text)
+    sys.stdout.write("F.R.I.D.A.Y: ")
+    for char in text:
+        sys.stdout.write(char)
+        sys.stdout.flush()
+        time.sleep(delay)
+    print()
+
+def get_location():
+    env_location = config("USER_LOCATION", default=None)
+    if env_location:
+        return env_location
+
+    try:
+        with urllib.request.urlopen("http://ip-api.com/json/", timeout=3) as response:
+            data = json.loads(response.read().decode())
+            if data.get('status') == 'success':
+                city = data.get('city')
+                region = data.get('regionName')
+                country = data.get('country')
+                lat = data.get('lat')
+                lon = data.get('lon')
+                return f"{city}, {region}, {country} (Latitude: {lat}, Longitude: {lon})"
+    except Exception:
+        pass
+    return "Unknown Location"
+
 def main():
     print("========================================")
     print(" F.R.I.D.A.Y Terminal Interface Online")
+    print(" Fetching location data... ")
+    
+    user_location = get_location()
+    
     print(" Type 'exit' to shut down.")
     print("========================================")
 
@@ -131,7 +224,11 @@ def main():
                 continue
 
             # Build messages
-            messages = [{"role": "system", "content": UNIFIED_PROMPT}]
+            from datetime import datetime
+            current_time = datetime.now().strftime("%Y-%m-%d %I:%M %p")
+            dynamic_prompt = UNIFIED_PROMPT + f"\n\n[SYSTEM CONTEXT]\nThe current date and time is: {current_time}\nThe user's current location is: {user_location}"
+            
+            messages = [{"role": "system", "content": dynamic_prompt}]
             messages.extend(chat_history)
             messages.append({"role": "user", "content": user_input})
 
@@ -155,7 +252,7 @@ def main():
             if ai_response.startswith("chat:"):
                 # Conversational response
                 reply = ai_response.replace("chat:", "").strip()
-                print(f"F.R.I.D.A.Y: {reply}")
+                type_text(reply)
             
             else:
                 # Automation command
@@ -168,6 +265,9 @@ def main():
                     print(f"  -> Executing: {action}")
                     result = execute_command(action)
                     print(f"  -> Result: {result}")
+                    
+                    # Feed the result back into the AI's memory so it knows what happened
+                    chat_history.append({"role": "system", "content": f"Automation '{action}' returned: {result}"})
 
         except KeyboardInterrupt:
             print("\nF.R.I.D.A.Y: Shutting down, sir.")

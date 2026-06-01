@@ -4,3 +4,5 @@ djangorestframework
 django
 selenium
 python-decouple
+edge-tts
+pygame

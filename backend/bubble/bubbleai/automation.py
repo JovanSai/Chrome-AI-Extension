@@ -1,6 +1,7 @@
 import os
 import pyautogui
 import time
+import subprocess
 
 from .selenium_engine import (
 
@@ -249,6 +250,28 @@ def execute_command(action):
         )
 
         return question
+
+
+    # ==========================================
+    # SYSTEM TERMINAL (INDEPENDENT AGENT)
+    # ==========================================
+    
+    elif action.startswith("terminal:"):
+        cmd = action.replace("terminal:", "").strip()
+        print(f"  -> Running background terminal command: {cmd}")
+        try:
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
+            output = result.stdout.strip()
+            error = result.stderr.strip()
+            
+            if error and not output:
+                return f"Error: {error}"
+            elif output:
+                return output[:500] + ("..." if len(output) > 500 else "")
+            else:
+                return "Command executed successfully with no output."
+        except Exception as e:
+            return f"Failed to execute command: {str(e)}"
 
 
     # ==========================================
