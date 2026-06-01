@@ -1,0 +1,6 @@
+pyautogui
+openai
+djangorestframework
+django
+selenium
+python-decouple
